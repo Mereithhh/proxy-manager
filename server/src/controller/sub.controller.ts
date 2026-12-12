@@ -68,7 +68,7 @@ export class SubController {
   async provisionMissingUuids() {
     const subs = await this.subProvider.getAllCustomSub();
     let provisioned = 0;
-    for (const s of subs) {
+    for (const s of subs as Array<Sub & { _id: unknown }>) {
       if (!s.userUuid) {
         await this.subProvider.updateOneById(String(s._id), { userUuid: randomUUID() });
         provisioned++;
