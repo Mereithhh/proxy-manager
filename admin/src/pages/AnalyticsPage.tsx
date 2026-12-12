@@ -1001,7 +1001,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                 const upPct = (h.uploadBytes / maxHostBytes) * 100;
                 return (
                   <tr key={h.id}>
-                    <td>
+                    <td style={{ whiteSpace: 'nowrap', paddingRight: 16 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <span className={`dot ${h.online ? 'good' : 'critical'}`} />
                         <div>
@@ -1012,7 +1012,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                         </div>
                       </div>
                     </td>
-                    <td style={{ minWidth: 190 }}>
+                    <td style={{ minWidth: 205, whiteSpace: 'nowrap' }}>
                       <div className="mono" style={{ fontSize: 12, marginBottom: 4 }}>
                         <strong>{formatBytes(h.totalBytes)}</strong>{' '}
                         <span className="dim">
@@ -1040,7 +1040,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                         color={h.online ? '#ff6b57' : '#e5484d'}
                       />
                     </td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td className="mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                       ↓ {formatRateBps(h.downloadRateBps)}
                       <div className="dim">↑ {formatRateBps(h.uploadRateBps)}</div>
                     </td>
@@ -1058,7 +1058,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                     >
                       {h.errorRatePct}%
                     </td>
-                    <td className="mono">
+                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>
                       {h.avgLatencyMs > 0 ? `${h.avgLatencyMs} / ${h.p95LatencyMs}ms` : '—'}
                     </td>
                     <td className="mono">

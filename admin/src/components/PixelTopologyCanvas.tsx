@@ -211,13 +211,17 @@ export function PixelTopologyCanvas({
     const numCols = Math.max(1, colKeys.length);
     const maxColCount = Math.max(1, ...Array.from(colBuckets.values()).map((arr) => arr.length));
 
-    const cardW = numCols >= 5 ? 162 : 176;
+    const padX = numCols >= 6 ? 16 : 26;
+    const padY = 26;
+    const gap = numCols >= 6 ? 26 : 40;
+    const availCardW = Math.floor(
+      (stageWidth - padX * 2 - Math.max(0, numCols - 1) * gap) / numCols,
+    );
+    const cardW = Math.min(176, Math.max(138, availCardW));
     const cardH = 68;
     const rowStep = 86; // 68px card + 18px guaranteed breathing gap
-    const padX = 28;
-    const padY = 28;
 
-    const minW = numCols * (cardW + 46) + padX * 2;
+    const minW = numCols * cardW + Math.max(0, numCols - 1) * gap + padX * 2;
     const W = Math.max(stageWidth, minW);
     const H = Math.max(360, maxColCount * rowStep + padY * 2);
 
@@ -267,7 +271,7 @@ export function PixelTopologyCanvas({
           ...n,
           x,
           y,
-          w: n.kind === 'hub' ? Math.min(cardW + 12, 186) : cardW,
+          w: n.kind === 'hub' ? Math.min(cardW + (numCols >= 6 ? 4 : 12), 186) : cardW,
           h: cardH,
         });
       });
@@ -482,7 +486,15 @@ export function PixelTopologyCanvas({
         ctx.stroke();
 
         // Icon badge pill on left
-        const iconBg = ctx.createLinearGradient(left + 12, top + 14, left + 40, top + 42);
+        const compact = n.w < 162;
+        const iconLeft = left + (compact ? 10 : 12);
+        const iconSize = compact ? 28 : 30;
+        const iconBg = ctx.createLinearGradient(
+          iconLeft,
+          top + 14,
+          iconLeft + iconSize,
+          top + 14 + iconSize,
+        );
         if (n.kind === 'hub') {
           iconBg.addColorStop(0, cGradA);
           iconBg.addColorStop(1, cGradB);
@@ -491,9 +503,15 @@ export function PixelTopologyCanvas({
           iconBg.addColorStop(1, isDark ? 'rgba(255,255,255,0.04)' : 'rgba(254, 180, 123, 0.14)');
         }
         ctx.fillStyle = iconBg;
-        roundRect(ctx, left + 12, top + 14, 30, 30, 9);
+        roundRect(ctx, iconLeft, top + 14, iconSize, iconSize, 9);
         ctx.fill();
-        drawNodeGlyph(ctx, n.kind, left + 27, top + 29, n.kind === 'hub' ? '#ffffff' : cAccent);
+        drawNodeGlyph(
+          ctx,
+          n.kind,
+          iconLeft + iconSize / 2,
+          top + 14 + iconSize / 2,
+          n.kind === 'hub' ? '#ffffff' : cAccent,
+        );
 
         // Live pulsing status dot (top-right)
         const breath = 0.5 + 0.5 * Math.sin(t * 0.004);
@@ -501,27 +519,40 @@ export function PixelTopologyCanvas({
           ctx.fillStyle = stCol;
           ctx.globalAlpha = 0.18 + breath * 0.15;
           ctx.beginPath();
-          ctx.arc(left + n.w - 14, top + 15, 6.5, 0, Math.PI * 2);
+          ctx.arc(left + n.w - 13, top + 15, 6, 0, Math.PI * 2);
           ctx.fill();
           ctx.globalAlpha = 1;
         }
         ctx.fillStyle = stCol;
         ctx.beginPath();
-        ctx.arc(left + n.w - 14, top + 15, 3.5, 0, Math.PI * 2);
+        ctx.arc(left + n.w - 13, top + 15, 3.2, 0, Math.PI * 2);
         ctx.fill();
 
-        // Node Title & Subtitle
+        // Node Title & Subtitle (pixel-width safe truncation)
+        const textX = iconLeft + iconSize + 8;
+        const maxTitleW = left + n.w - 22 - textX;
+        const maxSubW = left + n.w - 10 - textX;
+        const fitText = (text: string, maxW: number) => {
+          if (ctx.measureText(text).width <= maxW) return text;
+          let s = text;
+          while (s.length > 3 && ctx.measureText(`${s}…`).width > maxW) {
+            s = s.slice(0, -1);
+          }
+          return `${s}…`;
+        };
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillStyle = cInk;
-        ctx.font = '600 12.5px "Inter", -apple-system, sans-serif';
-        const shortLabel = n.label.length > 15 ? `${n.label.slice(0, 14)}…` : n.label;
-        ctx.fillText(shortLabel, left + 50, top + 14);
+        ctx.font = compact
+          ? '600 12px "Inter", -apple-system, sans-serif'
+          : '600 12.5px "Inter", -apple-system, sans-serif';
+        ctx.fillText(fitText(n.label, maxTitleW), textX, top + 14);
 
         ctx.fillStyle = cMuted;
-        ctx.font = '500 10.5px "JetBrains Mono", monospace';
-        const shortSub = n.sublabel.length > 17 ? `${n.sublabel.slice(0, 16)}…` : n.sublabel;
-        ctx.fillText(shortSub, left + 50, top + 32);
+        ctx.font = compact
+          ? '500 10px "JetBrains Mono", monospace'
+          : '500 10.5px "JetBrains Mono", monospace';
+        ctx.fillText(fitText(n.sublabel, maxSubW), textX, top + 32);
 
         // Smooth bottom progress pill
         const barX = left + 12;
