@@ -57,7 +57,13 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
   const [batchResults, setBatchResults] = useState<
     Record<string, { valid: boolean; errors: string[] }>
   >({});
-  const [qrUrl, setQrUrl] = useState<{ title: string; img: string; link: string } | null>(null);
+  const [qrUrl, setQrUrl] = useState<{
+    sub: SubItem;
+    profile: 'clash' | 'sb-desktop' | 'sb-mobile';
+    title: string;
+    img: string;
+    link: string;
+  } | null>(null);
 
   // Edit/Create modal
   const [editModal, setEditModal] = useState<{
@@ -122,8 +128,12 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
     });
   }, [subs, filter, search]);
 
-  const subLink = (pathname: string, singbox = false) =>
-    `${window.location.origin}/api/sub/${pathname}${singbox ? '?format=singbox' : ''}`;
+  const subLink = (pathname: string, singbox: boolean | 'desktop' | 'mobile' = false) => {
+    const base = `${window.location.origin}/api/sub/${pathname}`;
+    if (singbox === 'mobile') return `${base}?format=singbox&mode=tun`;
+    if (singbox === true || singbox === 'desktop') return `${base}?format=singbox`;
+    return base;
+  };
 
   const handleValidate = async (s: SubItem) => {
     setValidating((p) => ({ ...p, [s._id]: true }));
@@ -142,11 +152,27 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
     }
   };
 
-  const openQr = async (s: SubItem, singbox = false) => {
-    const link = subLink(s.pathname, singbox);
+  const openQr = async (
+    s: SubItem,
+    profile: 'clash' | 'sb-desktop' | 'sb-mobile' = 'sb-desktop',
+  ) => {
+    const link =
+      profile === 'clash'
+        ? subLink(s.pathname, false)
+        : profile === 'sb-mobile'
+          ? subLink(s.pathname, 'mobile')
+          : subLink(s.pathname, 'desktop');
+    const label =
+      profile === 'clash'
+        ? 'Clash YAML'
+        : profile === 'sb-mobile'
+          ? 'sing-box 1.14 · Mobile TUN'
+          : 'sing-box 1.14 · Desktop';
     const img = await qrcode.toDataURL(link, { width: 220, margin: 1 });
     setQrUrl({
-      title: `${s.name} · ${singbox ? 'sing-box JSON' : 'Clash YAML'}`,
+      sub: s,
+      profile,
+      title: `${s.name} · ${label}`,
       img,
       link,
     });
@@ -403,8 +429,8 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
                           </button>
                           <button
                             className="btn sm"
-                            title="QR Code"
-                            onClick={() => void openQr(s, false)}
+                            title="QR Code & Subscription Links"
+                            onClick={() => void openQr(s, 'sb-desktop')}
                           >
                             <QrCode size={11} />
                           </button>
@@ -767,7 +793,7 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
         <div className="modal-backdrop" onClick={() => setQrUrl(null)}>
           <div
             className="modal-panel"
-            style={{ maxWidth: 340, textAlign: 'center' }}
+            style={{ maxWidth: 380, textAlign: 'center' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-head">
@@ -775,6 +801,23 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
               <button className="btn sm" onClick={() => setQrUrl(null)}>
                 <X size={12} />
               </button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, justifyContent: 'center', marginBottom: 12 }}>
+              {(
+                [
+                  ['sb-desktop', 'sing-box 1.14'],
+                  ['sb-mobile', 'Mobile TUN'],
+                  ['clash', 'Clash YAML'],
+                ] as const
+              ).map(([prof, lbl]) => (
+                <button
+                  key={prof}
+                  className={`btn sm ${qrUrl.profile === prof ? 'primary' : ''}`}
+                  onClick={() => void openQr(qrUrl.sub, prof)}
+                >
+                  {lbl}
+                </button>
+              ))}
             </div>
             <img
               src={qrUrl.img}
@@ -785,8 +828,22 @@ export function SubscriptionsPage({ isAdmin = true }: { isAdmin?: boolean }) {
                 border: '1px solid var(--hairline)',
                 background: '#fff',
                 padding: 8,
+                borderRadius: 10,
               }}
             />
+            <div
+              className="mono dim"
+              style={{
+                fontSize: 11,
+                marginTop: 8,
+                wordBreak: 'break-all',
+                padding: '6px 8px',
+                borderRadius: 8,
+                background: 'var(--recessed)',
+              }}
+            >
+              {qrUrl.link}
+            </div>
             <div style={{ marginTop: 10 }}>
               <button
                 className="btn primary sm"

@@ -14,6 +14,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ConvertOptions controls sing-box client profile generation.
+type ConvertOptions struct {
+	Mode        string // "both" (default: tun + mixed), "tun" (mobile/SFM/SFI), "mixed" (desktop proxy only)
+	FakeIP      bool   // enable native sing-box 1.14 fakeip DNS for TUN mode
+	StrictRoute bool   // enable strict_route on TUN inbound
+}
+
 // ClashConfig represents the Clash YAML configuration (superset of clash.Clash)
 type ClashConfig struct {
 	Proxies        []clashmodel.Proxies    `yaml:"proxies"`
@@ -69,7 +76,7 @@ type RuleProvider struct {
 	Interval int    `yaml:"interval"`
 }
 
-// SingBoxConfig represents the sing-box JSON configuration
+// SingBoxConfig represents the sing-box 1.14 JSON configuration
 type SingBoxConfig struct {
 	Log          SingBoxLog          `json:"log"`
 	DNS          SingBoxDNS          `json:"dns"`
@@ -100,6 +107,8 @@ type SingBoxDNSServer struct {
 	Path           string `json:"path,omitempty"`
 	DomainResolver string `json:"domain_resolver,omitempty"`
 	Detour         string `json:"detour,omitempty"`
+	Inet4Range     string `json:"inet4_range,omitempty"`
+	Inet6Range     string `json:"inet6_range,omitempty"`
 }
 
 type SingBoxDNSRule struct {
@@ -109,6 +118,7 @@ type SingBoxDNSRule struct {
 	DomainSuffix  []string `json:"domain_suffix,omitempty"`
 	DomainKeyword []string `json:"domain_keyword,omitempty"`
 	RuleSet       []string `json:"rule_set,omitempty"`
+	QueryType     []string `json:"query_type,omitempty"`
 }
 
 type SingBoxInbound struct {
@@ -132,20 +142,28 @@ type SingBoxRoute struct {
 }
 
 type SingBoxRouteRule struct {
-	Protocol      []string `json:"protocol,omitempty"`
-	Domain        []string `json:"domain,omitempty"`
-	DomainSuffix  []string `json:"domain_suffix,omitempty"`
-	DomainKeyword []string `json:"domain_keyword,omitempty"`
-	IPCidr        []string `json:"ip_cidr,omitempty"`
-	SourceIPCidr  []string `json:"source_ip_cidr,omitempty"`
-	GeoIP         []string `json:"geoip,omitempty"`
-	ProcessName   []string `json:"process_name,omitempty"`
-	RuleSet       []string `json:"rule_set,omitempty"`
-	Port          []int    `json:"port,omitempty"`
-	SourcePort    []int    `json:"source_port,omitempty"`
-	ClashMode     string   `json:"clash_mode,omitempty"`
-	Outbound      string   `json:"outbound,omitempty"`
-	Action        string   `json:"action,omitempty"`
+	Type          string             `json:"type,omitempty"`
+	Mode          string             `json:"mode,omitempty"`
+	Invert        bool               `json:"invert,omitempty"`
+	Rules         []SingBoxRouteRule `json:"rules,omitempty"`
+	Protocol      []string           `json:"protocol,omitempty"`
+	Network       []string           `json:"network,omitempty"`
+	Domain        []string           `json:"domain,omitempty"`
+	DomainSuffix  []string           `json:"domain_suffix,omitempty"`
+	DomainKeyword []string           `json:"domain_keyword,omitempty"`
+	DomainRegex   []string           `json:"domain_regex,omitempty"`
+	IPCidr        []string           `json:"ip_cidr,omitempty"`
+	SourceIPCidr  []string           `json:"source_ip_cidr,omitempty"`
+	IPIsPrivate   bool               `json:"ip_is_private,omitempty"`
+	ProcessName   []string           `json:"process_name,omitempty"`
+	ProcessPath   []string           `json:"process_path,omitempty"`
+	RuleSet       []string           `json:"rule_set,omitempty"`
+	Port          []int              `json:"port,omitempty"`
+	SourcePort    []int              `json:"source_port,omitempty"`
+	ClashMode     string             `json:"clash_mode,omitempty"`
+	Outbound      string             `json:"outbound,omitempty"`
+	Action        string             `json:"action,omitempty"`
+	Method        string             `json:"method,omitempty"`
 }
 
 type SingBoxRuleSet struct {
@@ -161,10 +179,10 @@ type SingBoxExperimental struct {
 	CacheFile *SingBoxCacheFile `json:"cache_file,omitempty"`
 }
 
-// cache_file persists downloaded rule-sets (and selector choices), so a client
-// whose rule-set download fails on a later start can still come up.
+// cache_file persists downloaded rule-sets, selector choices, and fakeip mappings.
 type SingBoxCacheFile struct {
-	Enabled bool `json:"enabled"`
+	Enabled     bool `json:"enabled"`
+	StoreFakeIP bool `json:"store_fakeip,omitempty"`
 }
 
 type SingBoxClashAPI struct {
@@ -173,10 +191,13 @@ type SingBoxClashAPI struct {
 
 func main() {
 	file := flag.String("f", "", "clash yaml config file path")
+	mode := flag.String("mode", "both", "inbound mode: both | tun | mixed")
+	fakeip := flag.Bool("fakeip", true, "enable native sing-box 1.14 fakeip DNS for TUN mode")
+	strictRoute := flag.Bool("strict-route", false, "enable strict_route on TUN inbound")
 	flag.Parse()
 
 	if *file == "" {
-		log.Fatal("Usage: clash2singbox -f <clash-config.yaml>")
+		log.Fatal("Usage: clash2singbox -f <clash-config.yaml> [-mode both|tun|mixed] [-fakeip=true|false] [-strict-route=false]")
 	}
 
 	data, err := os.ReadFile(*file)
@@ -189,7 +210,11 @@ func main() {
 		log.Fatalf("Failed to parse YAML: %v", err)
 	}
 
-	singboxCfg := convertConfig(clashCfg)
+	singboxCfg := convertConfigWithOptions(clashCfg, ConvertOptions{
+		Mode:        *mode,
+		FakeIP:      *fakeip,
+		StrictRoute: *strictRoute,
+	})
 
 	output, err := json.MarshalIndent(singboxCfg, "", "  ")
 	if err != nil {
@@ -200,25 +225,59 @@ func main() {
 }
 
 func convertConfig(clash ClashConfig) SingBoxConfig {
+	return convertConfigWithOptions(clash, ConvertOptions{
+		Mode:   "both",
+		FakeIP: true,
+	})
+}
+
+func convertConfigWithOptions(clash ClashConfig, opts ConvertOptions) SingBoxConfig {
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode != "tun" && mode != "mixed" && mode != "both" {
+		mode = "both"
+	}
+	ipv4Only := clash.DNS.IPv6 != nil && !*clash.DNS.IPv6
+	useFakeIP := opts.FakeIP && mode != "mixed"
+
+	var inbounds []SingBoxInbound
+	if mode == "both" || mode == "tun" {
+		tunAddr := []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}
+		if ipv4Only {
+			tunAddr = []string{"172.19.0.1/30"}
+		}
+		inbounds = append(inbounds, SingBoxInbound{
+			Type:        "tun",
+			Tag:         "tun-in",
+			Address:     tunAddr,
+			AutoRoute:   true,
+			StrictRoute: opts.StrictRoute,
+			Stack:       "mixed",
+		})
+	}
+	if mode == "both" || mode == "mixed" {
+		inbounds = append(inbounds, SingBoxInbound{
+			Type:           "mixed",
+			Tag:            "mixed-in",
+			Listen:         "127.0.0.1",
+			ListenPort:     7890,
+			SetSystemProxy: mode == "mixed",
+		})
+	}
+
 	cfg := SingBoxConfig{
 		Log: SingBoxLog{
 			Level:     "info",
 			Timestamp: true,
 		},
-		Inbounds: []SingBoxInbound{
-			{
-				Type:      "tun",
-				Tag:       "tun-in",
-				Address:   []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
-				AutoRoute: true,
-				Stack:     "mixed",
-			},
-		},
+		Inbounds: inbounds,
 		Experimental: SingBoxExperimental{
 			ClashAPI: &SingBoxClashAPI{
 				ExternalController: "127.0.0.1:9090",
 			},
-			CacheFile: &SingBoxCacheFile{Enabled: true},
+			CacheFile: &SingBoxCacheFile{
+				Enabled:     true,
+				StoreFakeIP: useFakeIP,
+			},
 		},
 	}
 
@@ -233,8 +292,7 @@ func convertConfig(clash ClashConfig) SingBoxConfig {
 	outbounds = append(outbounds, groupOutbounds...)
 	outbounds = append(outbounds, proxyOutbounds...)
 
-	// Add built-in outbounds
-	// sing-box >=1.11: block/dns outbounds are replaced by route rule actions
+	// Built-in direct outbound (sing-box >=1.11 replaces block/dns outbounds with route actions)
 	outbounds = append(outbounds,
 		map[string]interface{}{"type": "direct", "tag": "DIRECT"},
 	)
@@ -243,49 +301,65 @@ func convertConfig(clash ClashConfig) SingBoxConfig {
 
 	// Outbound tags that a DNS server may legally detour through
 	knownOutbounds := map[string]bool{"DIRECT": true}
+	primaryGlobal := ""
 	for _, g := range clash.ProxyGroups {
 		knownOutbounds[g.Name] = true
+		if g.Type == "select" {
+			if primaryGlobal == "" || g.Name == "PROXY" || g.Name == "Proxy" || strings.Contains(g.Name, "节点选择") {
+				primaryGlobal = g.Name
+			}
+		}
 	}
 	for _, p := range clash.Proxies {
 		knownOutbounds[p.Name] = true
 	}
 
-	// Convert rules
+	// Convert rules in strict source order
 	route, final := convertRules(clash.Rules, clash.RuleProviders)
 	route.AutoDetectInterface = true
+	if final != "" {
+		route.Final = final
+	} else if primaryGlobal != "" {
+		route.Final = primaryGlobal
+	} else {
+		route.Final = "PROXY"
+	}
 
-	// DNS is derived from the clash dns section so that e.g. a "回国" template
-	// (cn domains resolved through the CN outbound) keeps its semantics.
-	dns, dnsRuleSets := buildDNS(clash.DNS, knownOutbounds)
-	if clash.DNS.IPv6 != nil && !*clash.DNS.IPv6 {
-		// clash "dns.ipv6: false" drops AAAA answers; without this a dual-stack
-		// phone connects to v6 addresses that the CN exit cannot reach.
+	// Build DNS (derived from Clash DNS + native sing-box 1.14 fakeip for TUN)
+	dns, dnsRuleSets := buildDNS(clash.DNS, knownOutbounds, route, useFakeIP, ipv4Only)
+	if ipv4Only {
 		dns.Strategy = "ipv4_only"
 	}
 	cfg.DNS = dns
 	route.DefaultDomainResolver = "local-dns"
+
 	have := make(map[string]bool, len(route.RuleSet))
 	for _, rs := range route.RuleSet {
 		have[rs.Tag] = true
 	}
-	for tag, url := range dnsRuleSets {
+	dnsTags := make([]string, 0, len(dnsRuleSets))
+	for tag := range dnsRuleSets {
+		dnsTags = append(dnsTags, tag)
+	}
+	sortStrings(dnsTags)
+	for _, tag := range dnsTags {
 		if have[tag] {
 			continue
 		}
 		route.RuleSet = append(route.RuleSet, SingBoxRuleSet{
-			Tag: tag, Type: "remote", Format: "binary", URL: url, DownloadDetour: "DIRECT",
+			Tag: tag, Type: "remote", Format: "binary", URL: dnsRuleSets[tag], DownloadDetour: "DIRECT",
 		})
 	}
 	pruneDNSRules(&cfg.DNS, route.RuleSet)
-	if final != "" {
-		route.Final = final
-	} else {
-		route.Final = "PROXY"
-	}
-	// Prepend sniff + DNS hijack rule actions (sing-box >=1.11)
+
+	// Prepend sniff + DNS hijack + clash_mode rules (sing-box >=1.11)
 	head := []SingBoxRouteRule{
 		{Action: "sniff"},
 		{Protocol: []string{"dns"}, Action: "hijack-dns"},
+		{ClashMode: "direct", Outbound: "DIRECT"},
+	}
+	if primaryGlobal != "" {
+		head = append(head, SingBoxRouteRule{ClashMode: "global", Outbound: primaryGlobal})
 	}
 	route.Rules = append(head, route.Rules...)
 	cfg.Route = route
@@ -307,13 +381,10 @@ func parseClashDNSServer(entry string, knownOutbounds map[string]bool) (SingBoxD
 		entry = entry[:i]
 	}
 	if detour != "" && !knownOutbounds[detour] {
-		// The whole point of that entry was to query through that outbound
-		// (typically an internal resolver); without it the server is useless.
 		log.Printf("Warning: dropping dns server %s: unknown outbound %q", entry, detour)
 		return SingBoxDNSServer{}, false
 	}
 	if detour == "DIRECT" {
-		// direct is the default; keep the config minimal
 		detour = ""
 	}
 
@@ -396,10 +467,16 @@ func policyServers(v interface{}) []string {
 	return nil
 }
 
-// buildDNS translates the clash dns section into sing-box >=1.12 DNS config.
-// Returns the DNS block plus any geosite rule-sets the DNS rules depend on
-// (tag -> url) so the caller can register them under route.rule_set.
-func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[string]string) {
+// buildDNS translates the clash dns section into sing-box 1.14 DNS config with
+// optional native fakeip support tailored for both domestic (final!=DIRECT) and
+// overseas return-home (final==DIRECT) templates.
+func buildDNS(
+	clash ClashDNS,
+	knownOutbounds map[string]bool,
+	route SingBoxRoute,
+	useFakeIP bool,
+	ipv4Only bool,
+) (SingBoxDNS, map[string]string) {
 	ruleSets := make(map[string]string)
 	var dns SingBoxDNS
 
@@ -415,6 +492,7 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 	dns.Servers = append(dns.Servers, local)
 
 	seen := map[string]string{} // dedupe key -> tag
+	detourByTag := map[string]string{"local-dns": ""}
 	addServer := func(s SingBoxDNSServer, prefix string) string {
 		key := s.Type + "|" + s.Server + "|" + strconv.Itoa(s.ServerPort) + "|" + s.Path + "|" + s.Detour
 		if tag, ok := seen[key]; ok {
@@ -426,6 +504,7 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 		}
 		seen[key] = tag
 		seen["tag|"+tag] = tag
+		detourByTag[tag] = s.Detour
 		s.Tag = tag
 		dns.Servers = append(dns.Servers, s)
 		return tag
@@ -438,14 +517,54 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 		}
 	}
 	if dns.Final == "" {
-		// No usable clash dns section: previous hard-coded behaviour.
-		dns.Final = addServer(SingBoxDNSServer{Type: "https", Server: "dns.google", DomainResolver: "local-dns", Detour: detourIfKnown("PROXY", knownOutbounds)}, "proxy-dns")
-		cn := addServer(SingBoxDNSServer{Type: "https", Server: "dns.alidns.com", DomainResolver: "local-dns"}, "direct-dns")
-		dns.Rules = append(dns.Rules, SingBoxDNSRule{DomainSuffix: []string{".cn"}, Server: cn})
-		return dns, ruleSets
+		dns.Final = addServer(SingBoxDNSServer{
+			Type:           "https",
+			Server:         "dns.google",
+			DomainResolver: "local-dns",
+			Detour:         detourIfKnown("PROXY", knownOutbounds),
+		}, "proxy-dns")
+		cn := addServer(SingBoxDNSServer{
+			Type:           "https",
+			Server:         "dns.alidns.com",
+			DomainResolver: "local-dns",
+		}, "direct-dns")
+		dns.Rules = append(dns.Rules, SingBoxDNSRule{DomainSuffix: []string{"cn"}, Server: cn})
 	}
 
-	// nameserver-policy: keys are "geosite:a,b", "rule-set:x", "+.suffix", "domain"
+	var fakeipQueryTypes []string
+	if useFakeIP {
+		fakeSrv := SingBoxDNSServer{
+			Type:       "fakeip",
+			Tag:        "fakeip-dns",
+			Inet4Range: "198.18.0.0/15",
+		}
+		if !ipv4Only {
+			fakeSrv.Inet6Range = "fc00::/18"
+			fakeipQueryTypes = []string{"A", "AAAA"}
+		} else {
+			fakeipQueryTypes = []string{"A"}
+		}
+		dns.Servers = append(dns.Servers, fakeSrv)
+	}
+
+	// 1. Clash-mode DNS rules & LAN/Tailscale bypass (never fake-IP local/tailnet domains)
+	dns.Rules = append(dns.Rules, SingBoxDNSRule{
+		ClashMode: "direct",
+		Server:    "local-dns",
+	})
+	if useFakeIP {
+		dns.Rules = append(dns.Rules, SingBoxDNSRule{
+			ClashMode: "global",
+			QueryType: fakeipQueryTypes,
+			Server:    "fakeip-dns",
+		})
+	}
+	dns.Rules = append(dns.Rules, SingBoxDNSRule{
+		DomainSuffix: []string{"local", "lan", "localhost", "home.arpa", "ts.net"},
+		Server:       "local-dns",
+	})
+
+	// 2. Translate nameserver-policy rules from Clash YAML
 	keys := make([]string, 0, len(clash.NameserverPolicy))
 	for k := range clash.NameserverPolicy {
 		keys = append(keys, k)
@@ -463,8 +582,6 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 			continue
 		}
 		rule := SingBoxDNSRule{Server: srvTag}
-		// "geosite:cn,private" means geosite:cn AND geosite:private — the
-		// prefix carries over to the following comma-separated items.
 		kind := ""
 		for _, m := range strings.Split(k, ",") {
 			m = strings.TrimSpace(m)
@@ -472,10 +589,10 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 			case strings.HasPrefix(m, "geosite:"), strings.HasPrefix(m, "rule-set:"):
 				kind, m, _ = strings.Cut(m, ":")
 			case strings.Contains(m, ":"):
-				kind = "" // unknown matcher such as geoip:
+				kind = ""
 				continue
 			case kind != "" && !strings.ContainsAny(m, ".+*"):
-				// continuation of the previous geosite:/rule-set: list
+				// continuation of previous geosite:/rule-set: list
 			default:
 				kind = ""
 			}
@@ -486,7 +603,6 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 				ruleSets[tag] = metaRulesURL("geo/geosite/" + name + ".srs")
 				rule.RuleSet = append(rule.RuleSet, tag)
 			case kind == "rule-set":
-				// clash rule-provider name; mapped to the same tag by convertRules if it exists
 				rule.RuleSet = append(rule.RuleSet, m)
 			case strings.HasPrefix(m, "+."):
 				rule.DomainSuffix = append(rule.DomainSuffix, strings.TrimPrefix(m, "+."))
@@ -501,9 +617,56 @@ func buildDNS(clash ClashDNS, knownOutbounds map[string]bool) (SingBoxDNS, map[s
 		if rule.RuleSet == nil && rule.DomainSuffix == nil && rule.Domain == nil {
 			continue
 		}
+		// If this policy routes queries through a proxy outbound (e.g. geosite:cn -> doh.pub#回国)
+		// and fakeip is active, return fakeip for A/AAAA so the remote proxy resolves natively at exit!
+		if useFakeIP && detourByTag[srvTag] != "" {
+			fakeRule := rule
+			fakeRule.Server = "fakeip-dns"
+			fakeRule.QueryType = fakeipQueryTypes
+			dns.Rules = append(dns.Rules, fakeRule)
+		}
 		dns.Rules = append(dns.Rules, rule)
 	}
+
+	// 3. For domestic wall-bypass templates (route.Final != "DIRECT"), keep explicit DIRECT
+	// domains on real DNS and route all remaining A/AAAA lookups to fakeip (zero DNS leak).
+	if useFakeIP && route.Final != "DIRECT" {
+		var directDomains, directSuffixes []string
+		for _, r := range route.Rules {
+			if r.Outbound == "DIRECT" {
+				directDomains = append(directDomains, r.Domain...)
+				directSuffixes = append(directSuffixes, r.DomainSuffix...)
+			}
+		}
+		if len(directDomains) > 0 || len(directSuffixes) > 0 {
+			dns.Rules = append(dns.Rules, SingBoxDNSRule{
+				Domain:       dedupeStrings(directDomains),
+				DomainSuffix: dedupeStrings(directSuffixes),
+				Server:       "local-dns",
+			})
+		}
+		dns.Rules = append(dns.Rules, SingBoxDNSRule{
+			QueryType: fakeipQueryTypes,
+			Server:    "fakeip-dns",
+		})
+	}
+
 	return dns, ruleSets
+}
+
+func dedupeStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func detourIfKnown(tag string, known map[string]bool) string {
@@ -522,7 +685,6 @@ func sortStrings(a []string) {
 }
 
 func convertProxies(cfg ClashConfig) []interface{} {
-	// Build clash.Clash struct for the library
 	clashGroups := make([]clashmodel.ProxyGroup, len(cfg.ProxyGroups))
 	for i, g := range cfg.ProxyGroups {
 		clashGroups[i] = clashmodel.ProxyGroup{
@@ -565,13 +727,12 @@ func convertGroups(groups []ProxyGroup, providers map[string]Provider) []interfa
 
 	for _, group := range groups {
 		ob := map[string]interface{}{
-			"tag": group.Name,
+			"tag":                         group.Name,
+			"interrupt_exist_connections": false,
 		}
 
-		// Build outbounds list
 		var outbounds []string
 		outbounds = append(outbounds, group.Proxies...)
-		// Add provider-based proxy names as outbound references
 		for _, useName := range group.Use {
 			outbounds = append(outbounds, "{"+useName+"}")
 		}
@@ -617,7 +778,6 @@ func convertGroups(groups []ProxyGroup, providers map[string]Provider) []interfa
 				ob["interval"] = fmt.Sprintf("%ds", group.Interval)
 			}
 		case "relay":
-			// relay is not directly supported in sing-box, use selector as fallback
 			ob["type"] = "selector"
 			ob["outbounds"] = outbounds
 		default:
@@ -631,11 +791,166 @@ func convertGroups(groups []ProxyGroup, providers map[string]Provider) []interfa
 	return result
 }
 
+func parsePorts(val string) []int {
+	var ports []int
+	for _, p := range strings.Split(val, "/") {
+		p = strings.TrimSpace(p)
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			ports = append(ports, n)
+		}
+	}
+	return ports
+}
+
+// splitTopLevelComma splits a Clash rule string by commas outside parentheses,
+// preserving logical rule expressions like AND,((DOMAIN-SUFFIX,a.com),(DOMAIN-KEYWORD,b)),DIRECT.
+func splitTopLevelComma(s string) []string {
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func applyAtomCondition(rule *SingBoxRouteRule, ruleType, value string, derivedRuleSets map[string]string) bool {
+	switch ruleType {
+	case "DOMAIN":
+		rule.Domain = append(rule.Domain, value)
+	case "DOMAIN-SUFFIX":
+		rule.DomainSuffix = append(rule.DomainSuffix, value)
+	case "DOMAIN-KEYWORD":
+		rule.DomainKeyword = append(rule.DomainKeyword, value)
+	case "DOMAIN-REGEX":
+		rule.DomainRegex = append(rule.DomainRegex, value)
+	case "IP-CIDR", "IP-CIDR6":
+		rule.IPCidr = append(rule.IPCidr, value)
+	case "SRC-IP-CIDR":
+		rule.SourceIPCidr = append(rule.SourceIPCidr, value)
+	case "GEOIP":
+		low := strings.ToLower(value)
+		if low == "lan" || low == "private" {
+			rule.IPIsPrivate = true
+		} else {
+			tag := "geoip-" + low
+			derivedRuleSets[tag] = metaRulesURL("geo/geoip/" + low + ".srs")
+			rule.RuleSet = append(rule.RuleSet, tag)
+		}
+	case "GEOSITE":
+		low := strings.ToLower(value)
+		tag := "geosite-" + low
+		derivedRuleSets[tag] = metaRulesURL("geo/geosite/" + low + ".srs")
+		rule.RuleSet = append(rule.RuleSet, tag)
+	case "SRC-PORT":
+		rule.SourcePort = append(rule.SourcePort, parsePorts(value)...)
+	case "DST-PORT":
+		rule.Port = append(rule.Port, parsePorts(value)...)
+	case "NETWORK":
+		rule.Network = append(rule.Network, strings.ToLower(value))
+	case "PROCESS-NAME":
+		rule.ProcessName = append(rule.ProcessName, value)
+	case "PROCESS-PATH":
+		rule.ProcessPath = append(rule.ProcessPath, value)
+	case "RULE-SET":
+		rule.RuleSet = append(rule.RuleSet, value)
+	default:
+		return false
+	}
+	return true
+}
+
+func isRuleEmpty(r SingBoxRouteRule) bool {
+	return len(r.Rules) == 0 &&
+		r.Domain == nil &&
+		r.DomainSuffix == nil &&
+		r.DomainKeyword == nil &&
+		r.DomainRegex == nil &&
+		r.IPCidr == nil &&
+		r.SourceIPCidr == nil &&
+		!r.IPIsPrivate &&
+		r.ProcessName == nil &&
+		r.ProcessPath == nil &&
+		r.RuleSet == nil &&
+		r.Port == nil &&
+		r.SourcePort == nil &&
+		r.Network == nil &&
+		r.Protocol == nil
+}
+
+// parseLogicalExpr parses Clash AND/OR/NOT rule conditions such as:
+// ((DOMAIN-SUFFIX,example.com),(DOMAIN-KEYWORD,nav))
+func parseLogicalExpr(ruleType, expr string, derivedRuleSets map[string]string) (SingBoxRouteRule, bool) {
+	expr = strings.TrimSpace(expr)
+	if !strings.HasPrefix(expr, "(") || !strings.HasSuffix(expr, ")") {
+		return SingBoxRouteRule{}, false
+	}
+	inner := strings.TrimSpace(expr[1 : len(expr)-1])
+	chunks := splitTopLevelComma(inner)
+
+	var subRules []SingBoxRouteRule
+	for _, ch := range chunks {
+		ch = strings.TrimSpace(ch)
+		if !strings.HasPrefix(ch, "(") || !strings.HasSuffix(ch, ")") {
+			continue
+		}
+		body := strings.TrimSpace(ch[1 : len(ch)-1])
+		subParts := splitTopLevelComma(body)
+		if len(subParts) < 2 {
+			continue
+		}
+		subType := strings.TrimSpace(subParts[0])
+		subVal := strings.TrimSpace(subParts[1])
+		if subType == "AND" || subType == "OR" || subType == "NOT" {
+			if nested, ok := parseLogicalExpr(subType, subVal, derivedRuleSets); ok {
+				subRules = append(subRules, nested)
+			}
+			continue
+		}
+		var atom SingBoxRouteRule
+		if applyAtomCondition(&atom, subType, subVal, derivedRuleSets) && !isRuleEmpty(atom) {
+			subRules = append(subRules, atom)
+		}
+	}
+
+	if len(subRules) == 0 {
+		return SingBoxRouteRule{}, false
+	}
+
+	switch ruleType {
+	case "AND":
+		return SingBoxRouteRule{Type: "logical", Mode: "and", Rules: subRules}, true
+	case "OR":
+		return SingBoxRouteRule{Type: "logical", Mode: "or", Rules: subRules}, true
+	case "NOT":
+		if len(subRules) == 1 {
+			subRules[0].Invert = true
+			return subRules[0], true
+		}
+		return SingBoxRouteRule{Type: "logical", Mode: "and", Invert: true, Rules: subRules}, true
+	default:
+		return SingBoxRouteRule{}, false
+	}
+}
+
 func convertRules(rules []string, ruleProviders map[string]RuleProvider) (SingBoxRoute, string) {
 	var route SingBoxRoute
 	final := ""
 
-	// Merge only contiguous rules with the same (ruleType, outbound) so rule
+	// Merge only contiguous simple rules with the same (ruleType, outbound) so rule
 	// precedence is strictly preserved across intervening rules.
 	type ruleKey struct {
 		ruleType string
@@ -644,53 +959,51 @@ func convertRules(rules []string, ruleProviders map[string]RuleProvider) (SingBo
 	var pending []*SingBoxRouteRule
 	var lastKey ruleKey
 	hasLast := false
-	// geosite/geoip rules are expressed as remote .srs rule-sets in sing-box >=1.12
 	derivedRuleSets := make(map[string]string)
 
-	parsePorts := func(val string) []int {
-		var ports []int
-		for _, p := range strings.Split(val, "/") {
-			p = strings.TrimSpace(p)
-			if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
-				ports = append(ports, n)
-			}
-		}
-		return ports
-	}
-
 	for _, rule := range rules {
-		parts := strings.Split(rule, ",")
+		parts := splitTopLevelComma(rule)
 		if len(parts) < 2 {
 			continue
 		}
 
 		ruleType := strings.TrimSpace(parts[0])
-		var value, outbound string
-
 		if ruleType == "MATCH" {
-			if len(parts) >= 2 {
-				final = strings.TrimSpace(parts[1])
+			final = strings.TrimSpace(parts[1])
+			continue
+		}
+		if len(parts) < 3 {
+			continue
+		}
+
+		value := strings.TrimSpace(parts[1])
+		outbound := strings.TrimSpace(parts[len(parts)-1])
+		if outbound == "no-resolve" {
+			if len(parts) >= 4 {
+				outbound = strings.TrimSpace(parts[len(parts)-2])
+			} else {
+				continue
+			}
+		}
+
+		if ruleType == "AND" || ruleType == "OR" || ruleType == "NOT" {
+			if logical, ok := parseLogicalExpr(ruleType, value, derivedRuleSets); ok {
+				logical.Outbound = outbound
+				pending = append(pending, &logical)
+				hasLast = false
+			} else {
+				log.Printf("Warning: failed to parse logical rule: %s", rule)
 			}
 			continue
 		}
 
-		if len(parts) >= 3 {
-			value = strings.TrimSpace(parts[1])
-			outbound = strings.TrimSpace(parts[len(parts)-1])
-			// Handle no-resolve suffix
-			if outbound == "no-resolve" {
-				if len(parts) >= 4 {
-					outbound = strings.TrimSpace(parts[len(parts)-2])
-				} else {
-					// Malformed rule with no-resolve but no proper outbound
-					continue
-				}
-			}
-		} else {
-			continue
+		// GEOIP,LAN/PRIVATE maps to native ip_is_private (cannot merge with geoip-cn)
+		effectiveType := ruleType
+		if ruleType == "GEOIP" && (strings.EqualFold(value, "lan") || strings.EqualFold(value, "private")) {
+			effectiveType = "IP-IS-PRIVATE"
 		}
 
-		key := ruleKey{ruleType: ruleType, outbound: outbound}
+		key := ruleKey{ruleType: effectiveType, outbound: outbound}
 		var existing *SingBoxRouteRule
 		if hasLast && lastKey == key {
 			existing = pending[len(pending)-1]
@@ -701,48 +1014,24 @@ func convertRules(rules []string, ruleProviders map[string]RuleProvider) (SingBo
 			hasLast = true
 		}
 
-		switch ruleType {
-		case "DOMAIN":
-			existing.Domain = append(existing.Domain, value)
-		case "DOMAIN-SUFFIX":
-			existing.DomainSuffix = append(existing.DomainSuffix, value)
-		case "DOMAIN-KEYWORD":
-			existing.DomainKeyword = append(existing.DomainKeyword, value)
-		case "IP-CIDR", "IP-CIDR6":
-			existing.IPCidr = append(existing.IPCidr, value)
-		case "GEOIP":
-			tag := "geoip-" + strings.ToLower(value)
-			derivedRuleSets[tag] = metaRulesURL("geo/geoip/" + strings.ToLower(value) + ".srs")
-			existing.RuleSet = append(existing.RuleSet, tag)
-		case "GEOSITE":
-			tag := "geosite-" + strings.ToLower(value)
-			derivedRuleSets[tag] = metaRulesURL("geo/geosite/" + strings.ToLower(value) + ".srs")
-			existing.RuleSet = append(existing.RuleSet, tag)
-		case "SRC-PORT":
-			existing.SourcePort = append(existing.SourcePort, parsePorts(value)...)
-		case "DST-PORT":
-			existing.Port = append(existing.Port, parsePorts(value)...)
-		case "SRC-IP-CIDR":
-			existing.SourceIPCidr = append(existing.SourceIPCidr, value)
-		case "PROCESS-NAME":
-			existing.ProcessName = append(existing.ProcessName, value)
-		case "RULE-SET":
-			existing.RuleSet = append(existing.RuleSet, value)
-		default:
+		if !applyAtomCondition(existing, ruleType, value, derivedRuleSets) {
 			log.Printf("Warning: unsupported rule type %s", ruleType)
 		}
 	}
 
 	// Build route rules in strict source order
 	for _, rule := range pending {
-		if rule.Domain == nil && rule.DomainSuffix == nil && rule.DomainKeyword == nil &&
-			rule.IPCidr == nil && rule.SourceIPCidr == nil && rule.ProcessName == nil &&
-			rule.RuleSet == nil && rule.Port == nil && rule.SourcePort == nil {
+		if isRuleEmpty(*rule) {
 			continue
 		}
-		if rule.Outbound == "REJECT" {
+		switch rule.Outbound {
+		case "REJECT":
 			rule.Outbound = ""
 			rule.Action = "reject"
+		case "REJECT-DROP":
+			rule.Outbound = ""
+			rule.Action = "reject"
+			rule.Method = "drop"
 		}
 		route.Rules = append(route.Rules, *rule)
 	}
@@ -788,15 +1077,25 @@ func convertRules(rules []string, ruleProviders map[string]RuleProvider) (SingBo
 		})
 	}
 
-	// sing-box rejects the whole config if a rule points at a rule-set that was
-	// not emitted (e.g. a clash rule-provider whose URL has no .srs equivalent),
-	// so drop dangling references and any rule left without a condition.
+	// Prune dangling rule-set references recursively
 	available := make(map[string]bool, len(route.RuleSet))
 	for _, rs := range route.RuleSet {
 		available[rs.Tag] = true
 	}
-	kept := route.Rules[:0]
-	for _, rule := range route.Rules {
+	route.Rules = pruneRouteRules(route.Rules, available)
+
+	return route, final
+}
+
+func pruneRouteRules(rules []SingBoxRouteRule, available map[string]bool) []SingBoxRouteRule {
+	kept := make([]SingBoxRouteRule, 0, len(rules))
+	for _, rule := range rules {
+		if len(rule.Rules) > 0 {
+			rule.Rules = pruneRouteRules(rule.Rules, available)
+			if len(rule.Rules) == 0 {
+				continue
+			}
+		}
 		if rule.RuleSet != nil {
 			var live []string
 			for _, tag := range rule.RuleSet {
@@ -807,21 +1106,16 @@ func convertRules(rules []string, ruleProviders map[string]RuleProvider) (SingBo
 				}
 			}
 			rule.RuleSet = live
-			if live == nil && rule.Domain == nil && rule.DomainSuffix == nil &&
-				rule.DomainKeyword == nil && rule.IPCidr == nil && rule.SourceIPCidr == nil &&
-				rule.ProcessName == nil && rule.Port == nil && rule.SourcePort == nil {
+			if isRuleEmpty(rule) {
 				continue
 			}
 		}
 		kept = append(kept, rule)
 	}
-	route.Rules = kept
-
-	return route, final
+	return kept
 }
 
-// pruneDNSRules drops dns rules that reference rule-sets absent from route.rule_set
-// (sing-box refuses the whole config otherwise).
+// pruneDNSRules drops dns rules that reference rule-sets absent from route.rule_set.
 func pruneDNSRules(dns *SingBoxDNS, ruleSets []SingBoxRuleSet) {
 	available := make(map[string]bool, len(ruleSets))
 	for _, rs := range ruleSets {
@@ -829,17 +1123,19 @@ func pruneDNSRules(dns *SingBoxDNS, ruleSets []SingBoxRuleSet) {
 	}
 	kept := dns.Rules[:0]
 	for _, r := range dns.Rules {
-		var live []string
-		for _, tag := range r.RuleSet {
-			if available[tag] {
-				live = append(live, tag)
-			} else {
-				log.Printf("Warning: dropping dns rule reference to unavailable rule-set %s", tag)
+		if r.RuleSet != nil {
+			var live []string
+			for _, tag := range r.RuleSet {
+				if available[tag] {
+					live = append(live, tag)
+				} else {
+					log.Printf("Warning: dropping dns rule reference to unavailable rule-set %s", tag)
+				}
 			}
-		}
-		r.RuleSet = live
-		if r.RuleSet == nil && r.Domain == nil && r.DomainSuffix == nil && r.DomainKeyword == nil {
-			continue
+			r.RuleSet = live
+			if r.RuleSet == nil && r.Domain == nil && r.DomainSuffix == nil && r.DomainKeyword == nil && r.ClashMode == "" && r.QueryType == nil {
+				continue
+			}
 		}
 		kept = append(kept, r)
 	}
@@ -859,8 +1155,6 @@ func metaRulesURL(rel string) string {
 }
 
 func mapRuleProviderURL(url string) string {
-	// Templates fetch rule lists through a GitHub mirror; the .srs twin is
-	// looked up by the upstream URL.
 	if i := strings.Index(url, "/https://"); i > 0 {
 		url = url[i+1:]
 	}

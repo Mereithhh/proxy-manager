@@ -250,6 +250,9 @@ export class SubController {
     @Query('download') download?: string,
     @Query('delay') delay?: string,
     @Query('format') format?: string,
+    @Query('mode') mode?: string,
+    @Query('fakeip') fakeip?: string,
+    @Query('strict') strict?: string,
   ) {
     const clientIp =
       (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '';
@@ -266,6 +269,13 @@ export class SubController {
     if (result.userInfoHeader) {
       res.setHeader('Subscription-Userinfo', result.userInfoHeader);
     }
+    if (result.subName) {
+      res.setHeader(
+        'profile-title',
+        `base64:${Buffer.from(result.subName, 'utf-8').toString('base64')}`,
+      );
+    }
+    res.setHeader('profile-update-interval', '12');
 
     if (!result.success) {
       if (result.subId) {
@@ -288,7 +298,19 @@ export class SubController {
     }
 
     if (fmt === 'singbox') {
-      const convertResult = await this.singboxConvertService.convert(result.yamlString!);
+      const normalizedMode =
+        mode === 'tun' || mode === 'mixed' || mode === 'both'
+          ? mode
+          : /\b(SFI|SFA|SFM)\b/i.test(userAgent)
+            ? 'tun'
+            : 'both';
+      const enableFakeIp = fakeip !== '0' && fakeip !== 'false';
+      const enableStrict = strict === '1' || strict === 'true';
+      const convertResult = await this.singboxConvertService.convert(result.yamlString!, {
+        mode: normalizedMode,
+        fakeip: enableFakeIp,
+        strictRoute: enableStrict,
+      });
       if (!convertResult.success) {
         res.json({ data: convertResult.error, status: 'fail' });
         return;
