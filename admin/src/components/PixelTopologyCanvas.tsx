@@ -185,6 +185,20 @@ export function PixelTopologyCanvas({
       if (!changed) break;
     }
 
+    // Build outgoing/incoming adjacency maps for crossing-minimized barycenter ordering
+    const outAdj = new Map<string, string[]>();
+    const inAdj = new Map<string, string[]>();
+    for (const e of edges) {
+      if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) continue;
+      if (e.from === 'clients' || e.from === 'hub') continue;
+      const o = outAdj.get(e.from) || [];
+      o.push(e.to);
+      outAdj.set(e.from, o);
+      const inc = inAdj.get(e.to) || [];
+      inc.push(e.from);
+      inAdj.set(e.to, inc);
+    }
+
     const colBuckets = new Map<number, TopologyNode[]>();
     for (const n of nodes) {
       const d = depth.get(n.id) ?? 2;
@@ -197,7 +211,7 @@ export function PixelTopologyCanvas({
     const numCols = Math.max(1, colKeys.length);
     const maxColCount = Math.max(1, ...Array.from(colBuckets.values()).map((arr) => arr.length));
 
-    const cardW = numCols >= 5 ? 160 : 176;
+    const cardW = numCols >= 5 ? 162 : 176;
     const cardH = 68;
     const rowStep = 86; // 68px card + 18px guaranteed breathing gap
     const padX = 28;
@@ -205,14 +219,41 @@ export function PixelTopologyCanvas({
 
     const minW = numCols * (cardW + 46) + padX * 2;
     const W = Math.max(stageWidth, minW);
-    const H = Math.max(340, maxColCount * rowStep + padY * 2);
+    const H = Math.max(360, maxColCount * rowStep + padY * 2);
 
     const positioned: PositionedNode[] = [];
+    const yById = new Map<string, number>();
     const usableW = W - padX * 2 - cardW;
     colKeys.forEach((colKey, colIdx) => {
-      const list = (colBuckets.get(colKey) || [])
-        .slice()
-        .sort((a, b) => a.label.localeCompare(b.label));
+      const list = (colBuckets.get(colKey) || []).slice().sort((a, b) => {
+        if (colKey === 2) {
+          // Put relay/gateway hosts feeding downstream hops together at top (zero crossings),
+          // then group pure direct egress leaves cleanly below by latency ascending
+          const aDown = (outAdj.get(a.id) || []).length;
+          const bDown = (outAdj.get(b.id) || []).length;
+          if (aDown > 0 !== bDown > 0) return aDown > 0 ? -1 : 1;
+          if (aDown !== bDown) return bDown - aDown;
+          if ((a.latencyMs || 999) !== (b.latencyMs || 999)) {
+            return (a.latencyMs || 999) - (b.latencyMs || 999);
+          }
+          return a.label.localeCompare(b.label);
+        }
+        // Downstream columns: barycenter ordering (average Y of upstream parents)
+        const avgParentY = (id: string) => {
+          const parents = (inAdj.get(id) || [])
+            .map((pid) => yById.get(pid))
+            .filter((v): v is number => v !== undefined);
+          if (parents.length === 0) return H / 2;
+          return parents.reduce((s, v) => s + v, 0) / parents.length;
+        };
+        const ya = avgParentY(a.id);
+        const yb = avgParentY(b.id);
+        if (Math.abs(ya - yb) > 1) return ya - yb;
+        const aDown = (outAdj.get(a.id) || []).length;
+        const bDown = (outAdj.get(b.id) || []).length;
+        if (aDown !== bDown) return bDown - aDown;
+        return a.label.localeCompare(b.label);
+      });
       const x =
         numCols === 1
           ? Math.round(W / 2)
@@ -221,6 +262,7 @@ export function PixelTopologyCanvas({
       const startY = Math.round((H - colTotalH) / 2 + rowStep / 2);
       list.forEach((n, rowIdx) => {
         const y = startY + rowIdx * rowStep;
+        yById.set(n.id, y);
         positioned.push({
           ...n,
           x,

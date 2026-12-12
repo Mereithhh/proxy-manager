@@ -157,6 +157,21 @@ function buildSmoothPath(pts: Array<{ x: number; y: number }>): string {
   return d;
 }
 
+function formatAxisRate(bps: number): string {
+  if (bps <= 0) return '0 B/s';
+  if (bps < 1024) return `${Math.round(bps)} B/s`;
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(bps >= 100 * 1024 ? 0 : 1)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatLocalTick(iso: string, hours: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours <= 24) return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}h`;
+}
+
 function MiniSparkline({ values, color }: { values: number[]; color: string }) {
   const data = values.length >= 2 ? values : [0, 0];
   const max = Math.max(1, ...data);
@@ -195,13 +210,11 @@ function DonutCard({
   let offset = 0;
 
   return (
-    <div className="card">
+    <div className="card col-6">
       <div className="card-head">
         <div>
-          <div className="card-title">{title}</div>
-          <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
-            {subtitle}
-          </div>
+          <h3>{title}</h3>
+          <div className="sub">{subtitle}</div>
         </div>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 22, flexWrap: 'wrap' }}>
@@ -295,7 +308,7 @@ function DonutCard({
 }
 
 export function AnalyticsPage({ liveTick }: { liveTick: number }) {
-  const [hours, setHours] = useState(24);
+  const [hours, setHours] = useState(1);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -371,8 +384,8 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
 
   // Chart 1 geometry (Site Throughput + Connections)
   const W = 760;
-  const H = 220;
-  const padL = 56;
+  const H = 224;
+  const padL = 78;
   const padR = 16;
   const padT = 16;
   const padB = 28;
@@ -511,32 +524,41 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
         </div>
       </div>
 
-      {/* 6 Hero KPI Strip */}
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <Activity size={13} /> Site Total Traffic
+      {/* 6 Hero KPI Strip (Arc Grid-12 Cards) */}
+      <div className="grid-12">
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Site Total Traffic</span>
+            <span className="kpi-icon">
+              <Activity size={14} />
+            </span>
           </div>
-          <div className="kpi-val mono">{formatBytes(s.totalBytes)}</div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
+          <div className="kpi-val">{formatBytes(s.totalBytes)}</div>
+          <div className="kpi-sub">
             ↓ {formatBytes(s.totalDownloadBytes)} · ↑ {formatBytes(s.totalUploadBytes)}
           </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <Globe size={13} /> Live Throughput
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Live Throughput</span>
+            <span className="kpi-icon">
+              <Globe size={14} />
+            </span>
           </div>
-          <div className="kpi-val mono">{formatRateBps(s.downloadRateBps + s.uploadRateBps)}</div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
-            {s.activeConnections} active conns · {s.hostsOnline}/{s.hostsTotal} hosts
+          <div className="kpi-val">{formatRateBps(s.downloadRateBps + s.uploadRateBps)}</div>
+          <div className="kpi-sub">
+            {s.activeConnections} active conns · {s.hostsOnline}/{s.hostsTotal} hosts online
           </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <ShieldCheck size={13} /> Fleet Stability
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Fleet Stability</span>
+            <span className="kpi-icon">
+              <ShieldCheck size={14} />
+            </span>
           </div>
           <div
-            className="kpi-val mono"
+            className="kpi-val"
             style={{
               color:
                 s.overallUptimePct >= 99
@@ -548,16 +570,19 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
           >
             {s.overallUptimePct.toFixed(2)}%
           </div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
+          <div className="kpi-sub">
             {s.checksTotal - s.checksFailed}/{s.checksTotal} probes passed
           </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <AlertTriangle size={13} /> Error Rate
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Error Rate</span>
+            <span className="kpi-icon">
+              <AlertTriangle size={14} />
+            </span>
           </div>
           <div
-            className="kpi-val mono"
+            className="kpi-val"
             style={{
               color:
                 s.probeErrorRatePct > 5 || s.subErrorRatePct > 5
@@ -569,56 +594,53 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
           >
             {s.probeErrorRatePct.toFixed(2)}%
           </div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
-            Probe err · Sub err {s.subErrorRatePct.toFixed(1)}%
-          </div>
+          <div className="kpi-sub">Probe err · Sub err {s.subErrorRatePct.toFixed(1)}%</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <Server size={13} /> Latency P50 / P95
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Latency P50 / P95</span>
+            <span className="kpi-icon">
+              <Server size={14} />
+            </span>
           </div>
-          <div className="kpi-val mono">
+          <div className="kpi-val">
             {s.p50LatencyMs}
             <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-3)' }}>
               {' '}
               / {s.p95LatencyMs}ms
             </span>
           </div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
-            Across {s.hostsTotal} managed nodes
-          </div>
+          <div className="kpi-sub">Across {s.hostsTotal} managed nodes</div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-label">
-            <Users size={13} /> Subscription Pulls
+        <div className="card col-4">
+          <div className="kpi-top">
+            <span>Subscription Pulls</span>
+            <span className="kpi-icon">
+              <Users size={14} />
+            </span>
           </div>
-          <div className="kpi-val mono">{s.subRequestsTotal}</div>
-          <div className="dim mono" style={{ fontSize: 11.5 }}>
+          <div className="kpi-val">{s.subRequestsTotal}</div>
+          <div className="kpi-sub">
             {s.subsActive}/{s.subsTotal} active · {s.subRequestsError} blocked
           </div>
         </div>
       </div>
 
       {/* Main Charts Row: Site Throughput + Stability/Latency */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))',
-          gap: 16,
-        }}
-      >
+      <div className="grid-12">
         {/* Chart 1: Site Throughput & Connections */}
-        <div className="card">
+        <div className="card col-6">
           <div className="card-head">
             <div>
-              <div className="card-title">Site Throughput & Active Connections</div>
-              <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
-                ↓ Download (coral) · ↑ Upload (emerald) · Active connections (dashed)
+              <h3>Site Throughput & Active Connections</h3>
+              <div className="sub">
+                ↓ Download (coral) · ↑ Upload (emerald) · Connections (dashed)
               </div>
             </div>
             {hoverIdx !== null && series[hoverIdx] && (
               <span className="tag accent mono">
-                {series[hoverIdx].label} · ↓{formatRateBps(series[hoverIdx].downloadRateBps)} · ↑
+                {formatLocalTick(series[hoverIdx].ts, hours)} · ↓
+                {formatRateBps(series[hoverIdx].downloadRateBps)} · ↑
                 {formatRateBps(series[hoverIdx].uploadRateBps)} ·{' '}
                 {series[hoverIdx].activeConnections}c
               </span>
@@ -659,7 +681,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                     fill="var(--ink-3)"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {formatRateBps(maxRate * frac)}
+                    {formatAxisRate(maxRate * frac)}
                   </text>
                 </g>
               );
@@ -732,7 +754,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                       fill="var(--ink-3)"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {p.label}
+                      {formatLocalTick(p.ts, hours)}
                     </text>
                   )}
                   <rect
@@ -750,15 +772,15 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
         </div>
 
         {/* Chart 2: Stability & Error Rate / P50-P95 Latency */}
-        <div className="card">
+        <div className="card col-6">
           <div className="card-head">
             <div>
-              <div className="card-title">
+              <h3>
                 {stabMode === 'stability'
                   ? 'Stability (Uptime %) & Error Rate'
                   : 'Latency Trend (P50 / P95 ms)'}
-              </div>
-              <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+              </h3>
+              <div className="sub">
                 {stabMode === 'stability'
                   ? 'Green curve = Uptime % · Red bars = Probe Error %'
                   : 'Coral = P95 tail latency · Blue = P50 median latency'}
@@ -782,9 +804,9 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
           {stabHoverIdx !== null && series[stabHoverIdx] && (
             <div style={{ marginBottom: 6 }}>
               <span className="tag mono">
-                {series[stabHoverIdx].label} · Uptime {series[stabHoverIdx].uptimePct}% · Err{' '}
-                {series[stabHoverIdx].errorRatePct}% · P50 {series[stabHoverIdx].p50LatencyMs}ms ·
-                P95 {series[stabHoverIdx].p95LatencyMs}ms
+                {formatLocalTick(series[stabHoverIdx].ts, hours)} · Uptime{' '}
+                {series[stabHoverIdx].uptimePct}% · Err {series[stabHoverIdx].errorRatePct}% · P50{' '}
+                {series[stabHoverIdx].p50LatencyMs}ms · P95 {series[stabHoverIdx].p95LatencyMs}ms
               </span>
             </div>
           )}
@@ -892,7 +914,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                       fill="var(--ink-3)"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      {p.label}
+                      {formatLocalTick(p.ts, hours)}
                     </text>
                   )}
                   <rect
@@ -911,13 +933,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
       </div>
 
       {/* Donut Breakdown Pair */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-          gap: 16,
-        }}
-      >
+      <div className="grid-12">
         <DonutCard
           title="Traffic Share by Region"
           subtitle={
@@ -946,8 +962,8 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
       <div className="card">
         <div className="card-head">
           <div>
-            <div className="card-title">Per-Node Traffic, Sparkline & Stability</div>
-            <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+            <h3>Per-Node Traffic, Sparkline & Stability</h3>
+            <div className="sub">
               Upload (emerald) + Download (coral) stacked volume, live throughput, error rate & P95
               latency
             </div>
@@ -964,7 +980,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
             ))}
           </div>
         </div>
-        <div className="table-wrap">
+        <div className="tbl-wrap">
           <table>
             <thead>
               <tr>
@@ -1066,8 +1082,8 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
       <div className="card">
         <div className="card-head">
           <div>
-            <div className="card-title">Per-User Traffic, Quota Waterline & Subscription Pulls</div>
-            <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+            <h3>Per-User Traffic, Quota Waterline & Subscription Pulls</h3>
+            <div className="sub">
               Individual subscription usage, format distribution (Clash vs sing-box), and
               blocked/error ratio
             </div>
@@ -1084,7 +1100,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
             ))}
           </div>
         </div>
-        <div className="table-wrap">
+        <div className="tbl-wrap">
           <table>
             <thead>
               <tr>
@@ -1182,8 +1198,8 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
       <div className="card">
         <div className="card-head">
           <div>
-            <div className="card-title">Cross-Tabulation Studio (Multi-Dimensional Matrices)</div>
-            <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+            <h3>Cross-Tabulation Studio (Multi-Dimensional Matrices)</h3>
+            <div className="sub">
               Correlate hosts × health dimensions, regions × latency/stability, and users × client
               formats
             </div>
@@ -1211,7 +1227,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
         </div>
 
         {crossTab === 'health' && (
-          <div className="table-wrap">
+          <div className="tbl-wrap">
             <table>
               <thead>
                 <tr>
@@ -1262,7 +1278,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
         )}
 
         {crossTab === 'region' && (
-          <div className="table-wrap">
+          <div className="tbl-wrap">
             <table>
               <thead>
                 <tr>
@@ -1312,7 +1328,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
         )}
 
         {crossTab === 'userFormat' && (
-          <div className="table-wrap">
+          <div className="tbl-wrap">
             <table>
               <thead>
                 <tr>
@@ -1354,8 +1370,8 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
       <div className="card">
         <div className="card-head">
           <div>
-            <div className="card-title">7 × 24h Subscription Activity & Error Heatmap</div>
-            <div className="dim" style={{ fontSize: 12, marginTop: 2 }}>
+            <h3>7 × 24h Subscription Activity & Error Heatmap</h3>
+            <div className="sub">
               Day-of-week × Hour-of-day request intensity (coral = errors present, emerald/orange =
               normal pulls)
             </div>
