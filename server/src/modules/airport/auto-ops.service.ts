@@ -484,11 +484,24 @@ export class AutoOpsService implements OnModuleInit, OnModuleDestroy {
       latencyMs: 4,
     });
 
-    const relayIds: string[] = [];
-    const egressHosts: typeof hosts = [];
+    const hostIdSet = new Set(hosts.map((h) => String(h._id)));
+    const forwardSources = new Set<string>();
+    const forwardTargets = new Set<string>();
+    const edgeSeen = new Set<string>();
+
+    // Inspect real PortForward edges first so we know true relay/gateway vs pure leaf roles
+    for (const fwd of forwards) {
+      if (!hostIdSet.has(fwd.hostId) || !fwd.targetHostId || !hostIdSet.has(fwd.targetHostId)) {
+        continue;
+      }
+      if (fwd.hostId === fwd.targetHostId) continue;
+      forwardSources.add(fwd.hostId);
+      forwardTargets.add(fwd.targetHostId);
+    }
 
     for (const h of hosts) {
-      const linkedLine = lineByHostId.get(String(h._id));
+      const hid = String(h._id);
+      const linkedLine = lineByHostId.get(hid);
       const st = h.lastStatus || ({} as any);
       const memPct =
         st.memTotalMb && st.memTotalMb > 0
@@ -496,14 +509,16 @@ export class AutoOpsService implements OnModuleInit, OnModuleDestroy {
           : 0;
       const status: 'online' | 'degraded' | 'offline' | 'maintenance' =
         linkedLine?.status || (st.online ? 'online' : 'offline');
-      const isRelay = h.role === 'relay' || h.role === 'router';
-      const nodeId = `host-${String(h._id)}`;
+      const isRelay = h.role === 'relay' || h.role === 'router' || forwardSources.has(hid);
+      const nodeId = `host-${hid}`;
+      const rawVer = String(st.engineVersion || h.engine || '').trim();
+      const cleanVer = rawVer.replace(/\s*\[.*$/, '').trim() || h.engine;
 
       graphNodes.push({
         id: nodeId,
         kind: isRelay ? 'relay' : 'egress',
         label: h.name,
-        sublabel: st.engineVersion || h.engine,
+        sublabel: cleanVer,
         region: h.region || 'GLOBAL',
         engine: h.engine,
         status,
@@ -515,11 +530,16 @@ export class AutoOpsService implements OnModuleInit, OnModuleDestroy {
         downloadRateBps: st.downloadRateBps || 0,
         uploadRateBps: st.uploadRateBps || 0,
         recentChecks: linkedLine?.recentChecks || [],
-        hostId: String(h._id),
+        hostId: hid,
       });
 
-      if (isRelay) {
-        relayIds.push(nodeId);
+      // Connect host directly from Proxy Manager if it is NOT strictly behind an upstream relay
+      // (or if it is a direct/gateway entry point with its own public inbound).
+      const isPureDownstream =
+        forwardTargets.has(hid) && h.role !== 'gateway' && !h.tags?.includes('direct');
+      if (!isPureDownstream) {
+        const key = `hub->${nodeId}`;
+        edgeSeen.add(key);
         edges.push({
           id: `e-hub-${nodeId}`,
           from: 'hub',
@@ -528,19 +548,21 @@ export class AutoOpsService implements OnModuleInit, OnModuleDestroy {
           rateBps: (st.downloadRateBps || 0) + (st.uploadRateBps || 0),
           latencyMs: linkedLine?.latencyMs || 18,
         });
-      } else {
-        egressHosts.push(h);
       }
     }
 
-    const wiredTargets = new Set<string>();
-    const hostIdSet = new Set(hosts.map((h) => String(h._id)));
+    // Wire real deduplicated multi-hop PortForward edges (zero fabricated round-robin edges!)
     for (const fwd of forwards) {
       if (!hostIdSet.has(fwd.hostId) || !fwd.targetHostId || !hostIdSet.has(fwd.targetHostId)) {
         continue;
       }
+      if (fwd.hostId === fwd.targetHostId) continue;
       const fromId = `host-${fwd.hostId}`;
       const toId = `host-${fwd.targetHostId}`;
+      const key = `${fromId}->${toId}`;
+      if (edgeSeen.has(key)) continue;
+      edgeSeen.add(key);
+
       const targetLine = lineByHostId.get(fwd.targetHostId);
       const targetHost = hosts.find((h) => String(h._id) === fwd.targetHostId);
       const status: 'online' | 'degraded' | 'offline' =
@@ -558,31 +580,6 @@ export class AutoOpsService implements OnModuleInit, OnModuleDestroy {
           (targetHost?.lastStatus?.downloadRateBps || 0) +
           (targetHost?.lastStatus?.uploadRateBps || 0),
         latencyMs: targetLine?.latencyMs || 24,
-      });
-      wiredTargets.add(toId);
-    }
-
-    for (let i = 0; i < egressHosts.length; i++) {
-      const h = egressHosts[i];
-      const nodeId = `host-${String(h._id)}`;
-      if (wiredTargets.has(nodeId)) continue;
-      const linkedLine = lineByHostId.get(String(h._id));
-      const st = h.lastStatus || ({} as any);
-      const status: 'online' | 'degraded' | 'offline' =
-        linkedLine?.status === 'offline' || !st.online
-          ? 'offline'
-          : linkedLine?.status === 'degraded'
-            ? 'degraded'
-            : 'online';
-
-      const parentId = relayIds.length > 0 ? relayIds[i % relayIds.length] : 'hub';
-      edges.push({
-        id: `e-${parentId}-${nodeId}`,
-        from: parentId,
-        to: nodeId,
-        status,
-        rateBps: (st.downloadRateBps || 0) + (st.uploadRateBps || 0),
-        latencyMs: linkedLine?.latencyMs || 32,
       });
     }
 

@@ -132,7 +132,9 @@ export function PixelTopologyCanvas({
   edges: TopologyEdge[];
   onSelectHost?: (hostId: string) => void;
 }) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [stageWidth, setStageWidth] = useState(1040);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
@@ -143,42 +145,94 @@ export function PixelTopologyCanvas({
     return () => obs.disconnect();
   }, []);
 
-  const layout = useMemo(() => {
-    const W = 980;
-    const H = 360;
-    const clients = nodes.filter((n) => n.kind === 'clients');
-    const hubs = nodes.filter((n) => n.kind === 'hub');
-    const relays = nodes.filter((n) => n.kind === 'relay');
-    const egress = nodes.filter((n) => n.kind === 'egress');
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = Math.floor(el.clientWidth);
+      if (w > 120) setStageWidth(w);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-    const hasRelays = relays.length > 0;
-    const cols: Array<{ list: TopologyNode[]; x: number; w: number; h: number }> = hasRelays
-      ? [
-          { list: clients, x: 100, w: 164, h: 74 },
-          { list: hubs, x: 334, w: 184, h: 78 },
-          { list: relays, x: 588, w: 176, h: 74 },
-          { list: egress, x: 850, w: 184, h: 74 },
-        ]
-      : [
-          { list: clients, x: 140, w: 172, h: 74 },
-          { list: hubs, x: 460, w: 192, h: 78 },
-          { list: egress, x: 805, w: 192, h: 74 },
-        ];
+  const layout = useMemo(() => {
+    // Compute cycle-safe topological column depth from clients(0) -> hub(1) -> hops(2..N)
+    const depth = new Map<string, number>();
+    for (const n of nodes) {
+      if (n.kind === 'clients') depth.set(n.id, 0);
+      else if (n.kind === 'hub') depth.set(n.id, 1);
+      else depth.set(n.id, 2);
+    }
+
+    // Relax longest-path depth (capped at 5 hops to keep layout compact and cycle-safe)
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    for (let iter = 0; iter < 5; iter++) {
+      let changed = false;
+      for (const e of edges) {
+        if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) continue;
+        const fromD = depth.get(e.from) ?? 1;
+        const toD = depth.get(e.to) ?? 2;
+        if (e.to === 'clients' || e.to === 'hub') continue;
+        const cand = Math.min(5, fromD + 1);
+        if (cand > toD) {
+          depth.set(e.to, cand);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    const colBuckets = new Map<number, TopologyNode[]>();
+    for (const n of nodes) {
+      const d = depth.get(n.id) ?? 2;
+      const arr = colBuckets.get(d) || [];
+      arr.push(n);
+      colBuckets.set(d, arr);
+    }
+
+    const colKeys = Array.from(colBuckets.keys()).sort((a, b) => a - b);
+    const numCols = Math.max(1, colKeys.length);
+    const maxColCount = Math.max(1, ...Array.from(colBuckets.values()).map((arr) => arr.length));
+
+    const cardW = numCols >= 5 ? 160 : 176;
+    const cardH = 68;
+    const rowStep = 86; // 68px card + 18px guaranteed breathing gap
+    const padX = 28;
+    const padY = 28;
+
+    const minW = numCols * (cardW + 46) + padX * 2;
+    const W = Math.max(stageWidth, minW);
+    const H = Math.max(340, maxColCount * rowStep + padY * 2);
 
     const positioned: PositionedNode[] = [];
-    for (const col of cols) {
-      const count = col.list.length;
-      if (count === 0) continue;
-      const topPad = 36;
-      const usableH = H - topPad * 2;
-      const step = usableH / count;
-      col.list.forEach((n, idx) => {
-        const y = Math.round(topPad + step * (idx + 0.5));
-        positioned.push({ ...n, x: col.x, y, w: col.w, h: col.h });
+    const usableW = W - padX * 2 - cardW;
+    colKeys.forEach((colKey, colIdx) => {
+      const list = (colBuckets.get(colKey) || [])
+        .slice()
+        .sort((a, b) => a.label.localeCompare(b.label));
+      const x =
+        numCols === 1
+          ? Math.round(W / 2)
+          : Math.round(padX + cardW / 2 + (usableW * colIdx) / (numCols - 1));
+      const colTotalH = list.length * rowStep;
+      const startY = Math.round((H - colTotalH) / 2 + rowStep / 2);
+      list.forEach((n, rowIdx) => {
+        const y = startY + rowIdx * rowStep;
+        positioned.push({
+          ...n,
+          x,
+          y,
+          w: n.kind === 'hub' ? Math.min(cardW + 12, 186) : cardW,
+          h: cardH,
+        });
       });
-    }
+    });
+
     return { W, H, positioned };
-  }, [nodes]);
+  }, [nodes, edges, stageWidth]);
 
   const posMap = useMemo(() => new Map(layout.positioned.map((n) => [n.id, n])), [layout]);
   const selectedNode = useMemo(
@@ -256,20 +310,22 @@ export function PixelTopologyCanvas({
       }
 
       // Smooth cubic Bezier edges + luminous flowing light pulses
+      const placedBadges: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
       for (let ei = 0; ei < edges.length; ei++) {
         const e = edges[ei];
         const a = posMap.get(e.from);
         const b = posMap.get(e.to);
         if (!a || !b) continue;
 
-        const x1 = a.x + a.w / 2;
-        const y1 = a.y;
-        const x2 = b.x - b.w / 2;
-        const y2 = b.y;
-        const dx = (x2 - x1) * 0.52;
+        const sameCol = Math.abs(a.x - b.x) < 12;
+        const x1 = sameCol ? a.x : a.x < b.x ? a.x + a.w / 2 : a.x - a.w / 2;
+        const y1 = sameCol ? (a.y < b.y ? a.y + a.h / 2 : a.y - a.h / 2) : a.y;
+        const x2 = sameCol ? b.x : a.x < b.x ? b.x - b.w / 2 : b.x + b.w / 2;
+        const y2 = sameCol ? (a.y < b.y ? b.y - b.h / 2 : b.y + b.h / 2) : b.y;
+        const dx = sameCol ? 38 : (x2 - x1) * 0.48;
         const cx1 = x1 + dx;
         const cy1 = y1;
-        const cx2 = x2 - dx;
+        const cx2 = sameCol ? x2 + dx : x2 - dx;
         const cy2 = y2;
 
         const isHighlighted =
@@ -318,30 +374,43 @@ export function PixelTopologyCanvas({
           }
         }
 
-        // Clean pill latency badge on curve midpoint
+        // Clean non-overlapping pill latency badge on curve midpoint
         if (e.latencyMs > 0) {
-          const mid = cubicPoint(0.54, x1, y1, cx1, cy1, cx2, cy2, x2, y2);
+          const midT = 0.46 + (ei % 3) * 0.08;
+          const mid = cubicPoint(midT, x1, y1, cx1, cy1, cx2, cy2, x2, y2);
           const txt = `${e.latencyMs}ms`;
           ctx.font = '600 10.5px "JetBrains Mono", monospace';
-          const tw = ctx.measureText(txt).width + 14;
-          ctx.save();
-          ctx.fillStyle = cSurface;
-          ctx.shadowColor = 'rgba(0,0,0,0.08)';
-          ctx.shadowBlur = 8;
-          ctx.shadowOffsetY = 2;
-          roundRect(ctx, mid.x - tw / 2, mid.y - 10, tw, 20, 10);
-          ctx.fill();
-          ctx.restore();
+          const tw = ctx.measureText(txt).width + 12;
+          const bx1 = mid.x - tw / 2;
+          const by1 = mid.y - 9.5;
+          const bx2 = mid.x + tw / 2;
+          const by2 = mid.y + 9.5;
+          const collides =
+            !isHighlighted &&
+            placedBadges.some(
+              (p) => !(bx2 + 4 < p.x1 || bx1 - 4 > p.x2 || by2 + 3 < p.y1 || by1 - 3 > p.y2),
+            );
+          if (!collides) {
+            placedBadges.push({ x1: bx1, y1: by1, x2: bx2, y2: by2 });
+            ctx.save();
+            ctx.fillStyle = cSurface;
+            ctx.shadowColor = 'rgba(0,0,0,0.08)';
+            ctx.shadowBlur = 8;
+            ctx.shadowOffsetY = 2;
+            roundRect(ctx, bx1, by1, tw, 19, 9.5);
+            ctx.fill();
+            ctx.restore();
 
-          ctx.strokeStyle = cBorder;
-          ctx.lineWidth = 1;
-          roundRect(ctx, mid.x - tw / 2, mid.y - 10, tw, 20, 10);
-          ctx.stroke();
+            ctx.strokeStyle = isHighlighted ? cAccent : cBorder;
+            ctx.lineWidth = 1;
+            roundRect(ctx, bx1, by1, tw, 19, 9.5);
+            ctx.stroke();
 
-          ctx.fillStyle = e.latencyMs > 250 ? cWarn : cInk;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(txt, mid.x, mid.y + 0.5);
+            ctx.fillStyle = e.latencyMs > 250 ? cWarn : cInk;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(txt, mid.x, mid.y + 0.5);
+          }
         }
       }
 
@@ -452,10 +521,11 @@ export function PixelTopologyCanvas({
 
   return (
     <div>
-      <div className="topo-stage">
+      <div ref={stageRef} className="topo-stage" style={{ overflowX: 'auto' }}>
         <canvas
           ref={canvasRef}
           className="topo-canvas"
+          style={{ width: layout.W, height: layout.H }}
           onMouseMove={(e) => setHoverId(hitTest(e)?.id || null)}
           onMouseLeave={() => setHoverId(null)}
           onClick={(e) => {

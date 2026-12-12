@@ -216,7 +216,7 @@ if [[ -n "$DETECTED_TAG" ]]; then
 fi
 PAYLOAD="\${PAYLOAD}}"
 
-curl -fsS --max-time 5 -X POST "\${PANEL_URL}/api/telemetry/report" \\
+curl -fsS --max-time 5 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36" -X POST "\${PANEL_URL}/api/telemetry/report" \\
   -H "Authorization: Bearer \${AGENT_TOKEN}" \\
   -H "Content-Type: application/json" \\
   -d "$PAYLOAD" >/dev/null || true
@@ -242,8 +242,8 @@ if [[ "$AGENT_ONLY" != "1" ]] && command -v jq >/dev/null 2>&1 && [[ -f /etc/sin
   fi
 fi
 
-# Managed realm port-forwarding sync (only writes if host has managed forwards in Proxy Manager)
-if command -v jq >/dev/null 2>&1; then
+# Managed realm port-forwarding sync (disabled in agent-only mode so existing realm configs are never overwritten)
+if [[ "$AGENT_ONLY" != "1" ]] && command -v jq >/dev/null 2>&1; then
   FWD_JSON="$(curl -fsS --max-time 5 -H "Authorization: Bearer \${AGENT_TOKEN}" "\${PANEL_URL}/api/hosts/agent/forwards" 2>/dev/null || true)"
   FWD_CNT="$(echo "$FWD_JSON" | jq -r '.data.count // 0' 2>/dev/null || echo 0)"
   FWD_HASH="$(echo "$FWD_JSON" | jq -r '.data.hash // empty' 2>/dev/null || true)"

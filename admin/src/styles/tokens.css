@@ -1207,7 +1207,6 @@ table.data td.num {
 .topo-canvas {
   display: block;
   width: 100%;
-  height: 360px;
   cursor: pointer;
 }
 
@@ -1287,9 +1286,6 @@ table.data td.num {
   }
   .card {
     padding: 16px;
-  }
-  .topo-canvas {
-    height: 270px;
   }
   .caphead,
   .cap {
