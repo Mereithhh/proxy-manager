@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: proxy-manager
+spec:
+  selector:
+    app: proxy-manager
+  ports:
+    - name: http
+      port: 3020
+      targetPort: 3020
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: proxy-manager
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: proxy.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: proxy-manager
+                port:
+                  number: 3020
+  tls:
+    - hosts:
+        - proxy.example.com
+      secretName: proxy-manager-tls

@@ -1,0 +1,7 @@
+packages:
+  - "server"
+  - "admin"
+
+onlyBuiltDependencies:
+  - "@biomejs/biome"
+  - "esbuild"

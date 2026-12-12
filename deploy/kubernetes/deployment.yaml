@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proxy-manager
+  labels:
+    app: proxy-manager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: proxy-manager
+  template:
+    metadata:
+      labels:
+        app: proxy-manager
+    spec:
+      containers:
+        - name: manager
+          image: ghcr.io/your-org/proxy-manager:v2.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3020
+          envFrom:
+            - secretRef:
+                name: proxy-manager-secret
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 1000m
+              memory: 768Mi
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3020
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3020
+            initialDelaySeconds: 10
+            periodSeconds: 10

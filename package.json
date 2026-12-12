@@ -1,0 +1,23 @@
+{
+  "name": "proxy-manager",
+  "version": "2.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.22.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:server": "pnpm --filter proxy-manager-server start:dev",
+    "dev:admin": "pnpm --filter proxy-manager-admin dev",
+    "build": "pnpm --filter proxy-manager-server build && pnpm --filter proxy-manager-admin build",
+    "build:server": "pnpm --filter proxy-manager-server build",
+    "build:admin": "pnpm --filter proxy-manager-admin build",
+    "build:converter": "cd tools/clash2singbox && go build -o ../../server/bin/clash2singbox .",
+    "test": "pnpm --filter proxy-manager-server test && (cd tools/clash2singbox && go test -v ./...)",
+    "lint": "biome check server/src admin/src",
+    "format": "biome check --write server/src admin/src"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4"
+  }
+}

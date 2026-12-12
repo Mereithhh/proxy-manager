@@ -1,0 +1,35 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  proxy-manager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: proxy-manager:v2
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3020}:3020"
+    environment:
+      PORT: "3020"
+      MONGO_URL: ${MONGO_URL:-mongodb://mongo:27017/proxy-manager}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3020}
+      TELEMETRY_POLL_INTERVAL_MS: ${TELEMETRY_POLL_INTERVAL_MS:-30000}
+
+volumes:
+  mongo_data:
