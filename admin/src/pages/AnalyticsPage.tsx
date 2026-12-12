@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { formatBytes, formatRateBps, formatRelativeTime } from '../utils/format';
+import { formatBytes, formatRateBps, formatTimeShort } from '../utils/format';
 
 interface AnalyticsSummary {
   totalBytes: number;
@@ -1168,7 +1168,7 @@ export function AnalyticsPage({ liveTick }: { liveTick: number }) {
                       {u.errorRatePct}%
                     </td>
                     <td className="dim mono" style={{ fontSize: 12 }}>
-                      {u.lastAccessedAt ? formatRelativeTime(u.lastAccessedAt) : '—'}
+                      {u.lastAccessedAt ? formatTimeShort(u.lastAccessedAt) : '—'}
                     </td>
                   </tr>
                 );
