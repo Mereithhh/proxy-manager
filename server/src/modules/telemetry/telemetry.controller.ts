@@ -28,6 +28,15 @@ export class TelemetryController {
   }
 
   @UseGuards(AuthGuard)
+  @Get('analytics')
+  async getAnalytics(@Query('hours') hours?: string) {
+    return {
+      status: 'success',
+      data: await this.telemetryService.getAnalytics(Number(hours) || 24),
+    };
+  }
+
+  @UseGuards(AuthGuard)
   @Get('traffic')
   async getTraffic(
     @Query('scope') scope: 'fleet' | 'host' | 'sub' = 'fleet',

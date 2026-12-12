@@ -45,8 +45,10 @@ export const api = {
     http.post('/api-tokens', dto).then((r) => r.data.data),
   revokeApiToken: (id: string) => http.delete(`/api-tokens/${id}`).then((r) => r.data.data),
 
-  // Telemetry & SSE
+  // Telemetry, Analytics & SSE
   getOverview: () => http.get('/telemetry/overview').then((r) => r.data.data),
+  getAnalytics: (hours = 24) =>
+    http.get('/telemetry/analytics', { params: { hours } }).then((r) => r.data.data),
   getTraffic: (hours = 24) =>
     http.get('/telemetry/traffic', { params: { hours } }).then((r) => r.data.data),
   getAccessLogs: (subId?: string, limit = 100) =>

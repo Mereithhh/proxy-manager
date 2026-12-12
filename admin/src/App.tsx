@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Gift,
   Layers,
   LogOut,
@@ -17,6 +18,7 @@ import { BrandMark } from './components/BrandMark';
 import { ToastProvider } from './components/ToastContext';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
 import { LinesStatusPage } from './pages/LinesStatusPage';
 import { PlansQuotasPage } from './pages/PlansQuotasPage';
 import { HostsPage } from './pages/HostsPage';
@@ -29,6 +31,7 @@ import { PortalPage } from './pages/PortalPage';
 
 const NAV = [
   { key: 'overview', label: 'Overview', short: 'Home', icon: Activity },
+  { key: 'analytics', label: 'Analytics & Charts', short: 'Charts', icon: BarChart3 },
   { key: 'lines', label: 'Lines & Uptime', short: 'Lines', icon: Radio },
   { key: 'plans', label: 'Plans & Codes', short: 'Plans', icon: Gift },
   { key: 'subscriptions', label: 'Subscriptions', short: 'Subs', icon: Users },
@@ -261,6 +264,7 @@ function Shell() {
 
         <main className="content-wrap">
           {tab === 'overview' && <OverviewPage liveTick={liveTick} onNavigate={navigate} />}
+          {tab === 'analytics' && <AnalyticsPage liveTick={liveTick} />}
           {tab === 'lines' && <LinesStatusPage isAdmin={user.role === 'admin'} />}
           {tab === 'plans' && <PlansQuotasPage isAdmin={user.role === 'admin'} />}
           {tab === 'hosts' && <HostsPage isAdmin={user.role === 'admin'} />}
