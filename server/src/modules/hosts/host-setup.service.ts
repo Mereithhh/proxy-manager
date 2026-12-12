@@ -69,10 +69,10 @@ export class HostSetupService {
    * Collects active per-user UUIDs from subscriptions that are enabled, non-expired,
    * and within traffic quota.
    */
-  async collectActiveUsers(): Promise<Array<{ name: string; uuid: string }>> {
+  async collectActiveUsers(): Promise<Array<{ name: string; uuid: string; flow: string }>> {
     const now = Date.now();
     const subs = await this.subModel.find({ hide: { $ne: true }, enabled: { $ne: false } }).exec();
-    const users: Array<{ name: string; uuid: string }> = [];
+    const users: Array<{ name: string; uuid: string; flow: string }> = [];
     for (const s of subs) {
       if (!s.userUuid) continue;
       if (s.expireAt && new Date(s.expireAt).getTime() < now) continue;
@@ -80,7 +80,7 @@ export class HostSetupService {
       if (s.trafficLimitBytes && s.trafficLimitBytes > 0 && used >= s.trafficLimitBytes) {
         continue;
       }
-      users.push({ name: String(s._id), uuid: s.userUuid });
+      users.push({ name: String(s._id), uuid: s.userUuid, flow: 'xtls-rprx-vision' });
     }
     return users;
   }
@@ -207,7 +207,16 @@ if command -v jq >/dev/null 2>&1 && [[ -f /etc/sing-box/config.json ]]; then
   fi
 fi
 
-PAYLOAD="{\\"engineVersion\\":\\"\${ENG_VER}\\",\\"uptimeSec\\":\${UPTIME_SEC},\\"cpuPercent\\":\${CPU_PCT},\\"load1\\":\${LOAD1},\\"memUsedMb\\":\${MEM_USED},\\"memTotalMb\\":\${MEM_TOTAL},\\"diskPercent\\":\${DISK_PCT},\\"totalUploadBytes\\":\${UP_BYTES},\\"totalDownloadBytes\\":\${DOWN_BYTES},\\"realmActive\\":\${REALM_ACTIVE}"
+# Query byte-exact per-user traffic deltas from sing-box v2ray_api StatsService (if enabled)
+USER_DELTAS="[]"
+if [[ -x /usr/local/bin/pm-v2ray-stats ]]; then
+  RAW_DELTAS="$(/usr/local/bin/pm-v2ray-stats -addr 127.0.0.1:10085 -reset 2>/dev/null || echo '[]')"
+  if [[ "$RAW_DELTAS" == "["*"]" ]]; then
+    USER_DELTAS="$RAW_DELTAS"
+  fi
+fi
+
+PAYLOAD="{\\"engineVersion\\":\\"\${ENG_VER}\\",\\"uptimeSec\\":\${UPTIME_SEC},\\"cpuPercent\\":\${CPU_PCT},\\"load1\\":\${LOAD1},\\"memUsedMb\\":\${MEM_USED},\\"memTotalMb\\":\${MEM_TOTAL},\\"diskPercent\\":\${DISK_PCT},\\"totalUploadBytes\\":\${UP_BYTES},\\"totalDownloadBytes\\":\${DOWN_BYTES},\\"realmActive\\":\${REALM_ACTIVE},\\"userTrafficDeltas\\":\${USER_DELTAS}"
 if [[ "$DECOY_DAYS" -ge 0 ]]; then
   PAYLOAD="\${PAYLOAD},\\"decoyCertDaysLeft\\":\${DECOY_DAYS}"
 fi
@@ -216,21 +225,31 @@ if [[ -n "$DETECTED_TAG" ]]; then
 fi
 PAYLOAD="\${PAYLOAD}}"
 
-curl -fsS --max-time 5 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36" -X POST "\${PANEL_URL}/api/telemetry/report" \\
+UA_STR="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36"
+curl -fsS --max-time 5 -A "$UA_STR" -X POST "\${PANEL_URL}/api/telemetry/report" \\
   -H "Authorization: Bearer \${AGENT_TOKEN}" \\
   -H "Content-Type: application/json" \\
   -d "$PAYLOAD" >/dev/null || true
 
-# Tag-safe per-user UUID sync (only touches matching inbound tag; safe for multi-inbound hosts!)
-if [[ "$AGENT_ONLY" != "1" ]] && command -v jq >/dev/null 2>&1 && [[ -f /etc/sing-box/config.json ]]; then
-  SYNC_JSON="$(curl -fsS --max-time 5 -H "Authorization: Bearer \${AGENT_TOKEN}" "\${PANEL_URL}/api/hosts/agent/users" 2>/dev/null || true)"
+# Tag-safe, legacy-preserving per-user UUID + v2ray_api stats sync (preserves existing non-ObjectId shared users!)
+if [[ "$AGENT_ONLY" != "1" || "\${SYNC_USERS:-0}" == "1" ]] && command -v jq >/dev/null 2>&1 && [[ -f /etc/sing-box/config.json ]]; then
+  mkdir -p /var/lib/sing-box
+  SYNC_JSON="$(curl -fsS --max-time 5 -A "$UA_STR" -H "Authorization: Bearer \${AGENT_TOKEN}" "\${PANEL_URL}/api/hosts/agent/users" 2>/dev/null || true)"
   NEW_HASH="$(echo "$SYNC_JSON" | jq -r '.data.hash // empty' 2>/dev/null || true)"
   USER_CNT="$(echo "$SYNC_JSON" | jq -r '.data.users | length // 0' 2>/dev/null || echo 0)"
   OLD_HASH="$(cat /var/lib/sing-box/users.hash 2>/dev/null || true)"
   HAS_TAG="$(jq --arg t "$INBOUND_TAG" '[.inbounds[]? | select(.tag == $t)] | length' /etc/sing-box/config.json 2>/dev/null || echo 0)"
   if [[ -n "$NEW_HASH" && "$NEW_HASH" != "$OLD_HASH" && "$USER_CNT" -gt 0 && "$HAS_TAG" -gt 0 ]]; then
     echo "$SYNC_JSON" | jq '.data.users' >/tmp/pm-users.json
-    jq --arg t "$INBOUND_TAG" --slurpfile u /tmp/pm-users.json '(.inbounds[] | select(.tag == $t)).users = $u[0]' /etc/sing-box/config.json >/tmp/pm-config.json
+    jq --arg t "$INBOUND_TAG" --slurpfile u /tmp/pm-users.json '
+      ($u[0] | map(.uuid)) as $panel_uuids |
+      (.inbounds[] | select(.tag == $t)).users |= (
+        ([.[]? | select(((.name // "") | test("^[0-9a-fA-F]{24}$") | not) and ((.uuid // "") as $id | ($panel_uuids | index($id)) == null))] + $u[0])
+      ) |
+      if .experimental.v2ray_api.stats.enabled == true then
+        .experimental.v2ray_api.stats.users = ([.inbounds[]? | select(.tag == $t) | .users[]?.name // empty] | unique)
+      else . end
+    ' /etc/sing-box/config.json >/tmp/pm-config.json
     if sing-box check -c /tmp/pm-config.json >/dev/null 2>&1; then
       cp -a /etc/sing-box/config.json /etc/sing-box/config.json.last-good
       mv /tmp/pm-config.json /etc/sing-box/config.json

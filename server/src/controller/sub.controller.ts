@@ -11,6 +11,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 import { AuthGuard } from 'src/modules/auth/auth.guard';
 import { Roles } from 'src/modules/auth/roles.decorator';
@@ -51,8 +52,30 @@ export class SubController {
   @UseGuards(AuthGuard)
   @Post('/custom')
   async createCustomSub(@Body() body: Partial<Sub>) {
+    const payload: Partial<Sub> = {
+      ...body,
+      userUuid: body.userUuid?.trim() || randomUUID(),
+    };
     return {
-      data: await this.subProvider.createCustomSub(body),
+      data: await this.subProvider.createCustomSub(payload),
+      status: 'success',
+    };
+  }
+
+  @UseGuards(AuthGuard)
+  @Roles('admin')
+  @Post('/provision-uuids')
+  async provisionMissingUuids() {
+    const subs = await this.subProvider.getAllCustomSub();
+    let provisioned = 0;
+    for (const s of subs) {
+      if (!s.userUuid) {
+        await this.subProvider.updateOneById(String(s._id), { userUuid: randomUUID() });
+        provisioned++;
+      }
+    }
+    return {
+      data: { total: subs.length, provisioned },
       status: 'success',
     };
   }

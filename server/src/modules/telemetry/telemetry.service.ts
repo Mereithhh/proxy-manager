@@ -207,17 +207,18 @@ export class TelemetryService implements OnModuleInit, OnModuleDestroy {
       .updateOne({ _id: host._id }, { $set: { lastStatus: status, consecutiveFailures: 0 } })
       .exec();
 
-    // Per-user traffic accounting
+    // Per-user traffic accounting (guard valid 24-hex ObjectId so legacy "shared" user never throws CastError)
     if (Array.isArray(payload.userTrafficDeltas)) {
       for (const delta of payload.userTrafficDeltas) {
-        if (!delta.subId) continue;
-        const up = Math.max(0, Number(delta.uploadBytes || 0));
-        const down = Math.max(0, Number(delta.downloadBytes || 0));
+        const subId = String(delta?.subId || '').trim();
+        if (!/^[0-9a-f]{24}$/i.test(subId)) continue;
+        const up = Math.max(0, Math.floor(Number(delta.uploadBytes || 0)));
+        const down = Math.max(0, Math.floor(Number(delta.downloadBytes || 0)));
         if (up === 0 && down === 0) continue;
-        await this.ensureMonthlyReset(delta.subId);
+        await this.ensureMonthlyReset(subId);
         await this.subModel
           .updateOne(
-            { _id: delta.subId },
+            { _id: subId },
             {
               $inc: {
                 trafficUsedUpload: up,
